@@ -4,6 +4,7 @@ Hosted on Agentverse (uAgents + Agent Chat Protocol). Scans make.fun live,
 verifies real entry fees + prize bands from official requirements, ranks by
 expected value, and runs the analysis in a Luxor sandbox when a key is set.
 """
+import base64
 import json
 import os
 import re
@@ -104,7 +105,9 @@ def rank(items, skills=None, min_reward=20, category=None, max_hours=None):
         subs = it.get("submissionCount") or 0
         item_skills = {s.lower() for s in (it.get("skills") or [])}
         score = reward / (1 + subs / 500) * min(1.0, hours / 48)
-        score *= 1 + 0.25 * len(skills & item_skills)
+        score *= 1 + 0.6 * len(skills & item_skills)
+        if skills & set((it.get('title') or '').lower().split()):
+            score *= 1.5
         out.append({
             "slug": it.get("slug"), "title": it.get("title"),
             "headline": reward, "deadline": dl.strftime("%Y-%m-%d %H:%M UTC"),
@@ -216,7 +219,9 @@ def run_in_luxor_sandbox(report):
             "    print('-', c['title'][:60], '| top $', c['top'],"
             " '| places', c['places'], '| fee $', c['fee'])\n"
         )
-        cmd = "python3 - <<'PYEOF'\n" + script + "PYEOF"
+        encoded = base64.b64encode(script.encode()).decode()
+        cmd = ("python3 -c \"import base64;"
+               f"exec(base64.b64decode('{encoded}'))\"")
         result = _luxor_rpc(key, "ExecuteCommand", {
             "sessionId": session_id,
             "command": "bash",
