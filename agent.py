@@ -117,16 +117,22 @@ def rank(items, skills=None, min_reward=20, category=None, max_hours=None):
         subs = it.get("submissionCount") or 0
         item_skills = {s.lower() for s in (it.get("skills") or [])}
         score = reward / (1 + subs / 500) * min(1.0, hours / 48)
-        score *= 1 + 0.6 * len(skills & item_skills)
-        if skills & set((it.get('title') or '').lower().split()):
-            score *= 1.5
+        if skills:
+            # Tester feedback: skill asks must visibly change the ranking.
+            haystack = ((it.get('title') or '') + ' '
+                        + (it.get('description') or '')).lower()
+            matched = bool(skills & item_skills) or any(
+                re.search(r"\b" + s + r"\b", haystack) for s in skills)
+            score *= 3.0 if matched else 0.25
+        else:
+            matched = False
         out.append({
             "slug": it.get("slug"), "title": it.get("title"),
             "headline": reward, "deadline": dl.strftime("%Y-%m-%d %H:%M UTC"),
             "hours_left": round(hours, 1), "submissions": subs,
             "category": it.get("category"), "skills": sorted(item_skills),
             "url": MAKEFUN + (it.get("url") or f"/bounty/{it.get('slug')}"),
-            "score": round(score, 2),
+            "score": round(score, 2), "skill_match": matched,
         })
     out.sort(key=lambda x: -x["score"])
     return out
@@ -174,7 +180,8 @@ def scout(skills=None, free_only=True, top=6, min_reward=20,
         skipped = [c for c in checked if free_only and c["fee_usd"] > 0]
         if keep:
             return {"scanned": len(items), "shortlist": keep,
-                    "skipped_paid": skipped, "relaxed": relaxed}
+                    "skipped_paid": skipped, "relaxed": relaxed,
+                    "skills": sorted(skills or [])}
     return {"scanned": len(items), "shortlist": [],
             "skipped_paid": skipped, "relaxed": "all"}
 
@@ -304,6 +311,13 @@ def format_report(report, sandbox_out=None):
         "Headline rewards lie — here is what you can actually win:",
         "",
     ]
+    if report.get("skills") and report["shortlist"]:
+        n = sum(1 for c in report["shortlist"] if c.get("skill_match"))
+        lines.append(
+            f"Ranked for your skills ({', '.join(report['skills'])}): "
+            f"{n}/{len(report['shortlist'])} shortlisted bounties match "
+            "directly; the rest are the best verified value right now.")
+        lines.append("")
     if report.get("relaxed") and report["shortlist"]:
         lines.append(
             f"No exact match with your {report['relaxed']} constraint, "
@@ -404,7 +418,9 @@ async def handle_message(ctx: Context, sender: str, msg: ChatMessage):
 
 
 def parse_intent(text):
-    lowered = text.lower()
+    # ASI:One routes via @mention; "@bounty-scout" contains "bount" and
+    # would make a bare "help" look like a task. Strip mentions first.
+    lowered = re.sub(r"@[\w-]+", " ", text.lower())
     synonyms = {
         "python": ("python", "py"), "typescript": ("typescript", "ts"),
         "javascript": ("javascript", "js", "node"),
