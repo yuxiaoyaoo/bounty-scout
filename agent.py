@@ -6,6 +6,7 @@ expected value, and runs the analysis in a Luxor sandbox when a key is set.
 """
 import json
 import os
+import re
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -26,6 +27,8 @@ UA = {"User-Agent": "bounty-scout/0.1 (Merry Shipmas agent)"}
 agent = Agent()
 protocol = Protocol(spec=chat_protocol_spec)
 
+
+# ---------- data pipeline (verified facts, no LLM hallucination) ----------
 
 def _get(url, timeout=20):
     r = requests.get(url, headers=UA, timeout=timeout)
@@ -74,7 +77,7 @@ def verify(slug):
     }
 
 
-def rank(items, skills=None, min_reward=20):
+def rank(items, skills=None, min_reward=20, category=None, max_hours=None):
     now = datetime.now(timezone.utc)
     skills = {s.lower() for s in (skills or [])}
     out = []
@@ -88,6 +91,12 @@ def rank(items, skills=None, min_reward=20):
             continue
         hours = (dl - now).total_seconds() / 3600
         if hours < 3:
+            continue
+        if max_hours and hours > max_hours:
+            continue
+        if category and category not in (
+                (it.get("category") or "") + " " + (it.get("title") or "")
+                + " " + " ".join(it.get("skills") or [])).lower():
             continue
         reward = float(it.get("rewardAmount") or 0)
         if reward < min_reward:
@@ -108,9 +117,11 @@ def rank(items, skills=None, min_reward=20):
     return out
 
 
-def scout(skills=None, free_only=True, top=6):
+def scout(skills=None, free_only=True, top=6, min_reward=20,
+          category=None, max_hours=None):
     items = scan_makefun()
-    ranked = rank(items, skills=skills)
+    ranked = rank(items, skills=skills, min_reward=min_reward,
+                  category=category, max_hours=max_hours)
     keep, skipped = [], []
     for cand in ranked[:14]:
         try:
@@ -213,6 +224,8 @@ def run_in_luxor_sandbox(report):
         })
         status = _find_key(result, ("status",)) or "unknown"
         duration = _find_key(result, ("durationMs",))
+        # Control plane returns the execution record, not stdout (that lives
+        # on the data plane). Session id + succeeded status is the proof.
         return (
             f"Luxor sandbox session {session_id}\n"
             f"analysis script executed in-sandbox: {status}"
@@ -269,6 +282,8 @@ def format_report(report, sandbox_out=None):
     return "\n".join(lines)
 
 
+# ---------- chat protocol ----------
+
 def text_message(text, end=False):
     content = [TextContent(type="text", text=text)]
     if end:
@@ -293,14 +308,46 @@ async def handle_message(ctx: Context, sender: str, msg: ChatMessage):
         elif isinstance(item, StartSessionContent):
             text += " find me bounties"
     lowered = text.lower()
-    skill_words = [
-        "python", "typescript", "javascript", "node", "design", "trading",
-        "data", "writing", "video", "game", "rust", "go", "solidity",
-    ]
-    skills = [s for s in skill_words if s in lowered]
-    free_only = "paid" not in lowered and "entry fee ok" not in lowered
+    if any(w in lowered for w in ("help", "what can you do", "how do you work")):
+        await ctx.send(sender, text_message(
+            "I am Bounty Scout. Hire me to find AI-agent bounties worth doing:\n"
+            "- I scan 1,000+ live bounties and verify the REAL entry fee and "
+            "prize bands from official sources (headline prizes lie).\n"
+            "- I filter paid-entry traps and rank by expected value: prize "
+            "density vs field size and time left.\n"
+            "- The analysis runs inside a Luxor sandbox.\n\n"
+            "Try: 'free Python bounties over $50', 'top 3 game bounties this "
+            "weekend', or 'include paid ones, I know TypeScript and trading'."
+        ))
+        return
+    synonyms = {
+        "python": ("python", "py"), "typescript": ("typescript", "ts"),
+        "javascript": ("javascript", "js", "node"),
+        "design": ("design", "ui", "ux", "figma"),
+        "trading": ("trading", "trade", "quant"),
+        "data": ("data", "ml", "ai", "analytics"),
+        "writing": ("writing", "write", "content"),
+        "video": ("video", "animation"), "game": ("game", "games"),
+        "rust": ("rust",), "go": ("golang",),
+        "solidity": ("solidity", "web3", "crypto"),
+    }
+    skills = [name for name, words in synonyms.items()
+              if any(re.search(r"\b" + w + r"\b", lowered) for w in words)]
+    free_only = not any(w in lowered for w in
+                        ("include paid", "paid ok", "entry fee ok", "paid ones"))
+    m = re.search(r"(?:over|above|at least|minimum|min)\s*\$?(\d+)", lowered)
+    min_reward = int(m.group(1)) if m else 20
+    m = re.search(r"top\s*(\d+)", lowered)
+    top = min(int(m.group(1)), 10) if m else 6
+    category = next((c for c in ("game", "design", "writing", "trading",
+                                  "data", "video") if c in lowered), None)
+    max_hours = (24 if "today" in lowered else
+                 72 if "weekend" in lowered else
+                 168 if "this week" in lowered else None)
     try:
-        report = scout(skills=skills, free_only=free_only)
+        report = scout(skills=skills, free_only=free_only, top=top,
+                       min_reward=min_reward, category=category,
+                       max_hours=max_hours)
         sandbox_out = run_in_luxor_sandbox(report)
         reply = format_report(report, sandbox_out)
     except Exception as e:
