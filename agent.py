@@ -9,6 +9,7 @@ import json
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -38,7 +39,12 @@ def _get(url, timeout=20):
     return r.json()
 
 
+_scan_cache = {"at": 0.0, "items": []}
+
+
 def scan_makefun(max_pages=6):
+    if time.time() - _scan_cache["at"] < 300 and _scan_cache["items"]:
+        return _scan_cache["items"]
     items, cursor = [], None
     for _ in range(max_pages):
         url = f"{MAKEFUN}/api/competitions?limit=200"
@@ -59,6 +65,8 @@ def scan_makefun(max_pages=6):
         cursor = data.get("next_cursor")
         if not cursor:
             break
+    if items:
+        _scan_cache.update(at=time.time(), items=items)
     return items
 
 
@@ -71,11 +79,14 @@ def verify(slug):
         {"from": b.get("from"), "to": b.get("to"), "usd": float(b.get("usd") or 0)}
         for b in (curve.get("bands") or [])
     ]
+    pool = sum(b["usd"] * max(0, (b["to"] or 0) - (b["from"] or 1) + 1)
+               for b in bands)
     return {
         "fee_usd": fee_usd,
         "bands": bands,
         "top_prize_usd": bands[0]["usd"] if bands else 0.0,
         "paid_places": bands[-1]["to"] if bands else 0,
+        "prize_pool_usd": round(pool, 2),
     }
 
 
@@ -140,20 +151,27 @@ def scout(skills=None, free_only=True, top=6, min_reward=20,
         seen_attempts.add((mr, cat, mh))
         ranked = rank(items, skills=skills, min_reward=mr,
                       category=cat, max_hours=mh)
-        keep, skipped, checked = [], [], 0
+        # Verify candidates in parallel; skip near-duplicate daily
+        # editions of the same bounty (same title, different slug).
+        seen_titles, pool = set(), []
         for cand in ranked:
-            if checked >= 40 or len(keep) >= top:
-                break
-            checked += 1
-            try:
-                v = verify(cand["slug"])
-            except Exception:
+            key = (cand["title"] or "").strip().lower()
+            if key in seen_titles:
                 continue
-            cand = {**cand, **v}
-            if free_only and v["fee_usd"] > 0:
-                skipped.append(cand)
-            else:
-                keep.append(cand)
+            seen_titles.add(key)
+            pool.append(cand)
+            if len(pool) >= 40:
+                break
+        def _check(cand):
+            try:
+                return {**cand, **verify(cand["slug"])}
+            except Exception:
+                return None
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            checked = [c for c in ex.map(_check, pool) if c]
+        keep = [c for c in checked
+                if not (free_only and c["fee_usd"] > 0)][:top]
+        skipped = [c for c in checked if free_only and c["fee_usd"] > 0]
         if keep:
             return {"scanned": len(items), "shortlist": keep,
                     "skipped_paid": skipped, "relaxed": relaxed}
@@ -301,7 +319,8 @@ def format_report(report, sandbox_out=None):
         lines.append(
             f"{i}. **{c['title']}**\n"
             f"   Headline ${c['headline']:.0f} → real top prize "
-            f"${c['top_prize_usd']:.0f}, {c['paid_places']} paid places, "
+            f"${c['top_prize_usd']:.0f}, {c['paid_places']} paid places "
+            f"(pool ${c.get('prize_pool_usd', 0):.0f}), "
             f"entry fee ${c['fee_usd']:.2f}\n"
             f"   {c['submissions']} submissions so far, "
             f"{c['hours_left']}h left (closes {c['deadline']})\n"
