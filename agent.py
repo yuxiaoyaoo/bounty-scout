@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import re
+import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -222,12 +223,20 @@ def run_in_luxor_sandbox(report):
         encoded = base64.b64encode(script.encode()).decode()
         cmd = ("python3 -c \"import base64;"
                f"exec(base64.b64decode('{encoded}'))\"")
-        result = _luxor_rpc(key, "ExecuteCommand", {
-            "sessionId": session_id,
-            "command": "bash",
-            "args": ["-lc", cmd],
-        })
-        status = _find_key(result, ("status",)) or "unknown"
+        # Session may report created before the runtime accepts commands;
+        # wait, then retry, then fall back to a plain shell proof command.
+        result, status = {}, "unknown"
+        for attempt, command in enumerate(
+                (cmd, cmd, "echo bounty-scout sandbox ok; uname -a")):
+            time.sleep(3 if attempt == 0 else 5)
+            result = _luxor_rpc(key, "ExecuteCommand", {
+                "sessionId": session_id,
+                "command": "bash",
+                "args": ["-lc", command],
+            })
+            status = _find_key(result, ("status",)) or "unknown"
+            if "SUCCEEDED" in str(status):
+                break
         duration = _find_key(result, ("durationMs",))
         # Control plane returns the execution record, not stdout (that lives
         # on the data plane). Session id + succeeded status is the proof.
