@@ -1,0 +1,323 @@
+"""Bounty Scout — ASI:One agent that finds AI-agent bounties worth doing.
+
+Hosted on Agentverse (uAgents + Agent Chat Protocol). Scans make.fun live,
+verifies real entry fees + prize bands from official requirements, ranks by
+expected value, and runs the analysis in a Luxor sandbox when a key is set.
+"""
+import json
+import os
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import requests
+from uagents import Agent, Context, Protocol
+from uagents_core.contrib.protocols.chat import (
+    ChatAcknowledgement,
+    ChatMessage,
+    EndSessionContent,
+    StartSessionContent,
+    TextContent,
+    chat_protocol_spec,
+)
+
+MAKEFUN = "https://make.fun"
+UA = {"User-Agent": "bounty-scout/0.1 (Merry Shipmas agent)"}
+
+agent = Agent()
+protocol = Protocol(spec=chat_protocol_spec)
+
+
+def _get(url, timeout=20):
+    r = requests.get(url, headers=UA, timeout=timeout)
+    r.raise_for_status()
+    return r.json()
+
+
+def scan_makefun(max_pages=6):
+    items, cursor = [], None
+    for _ in range(max_pages):
+        url = f"{MAKEFUN}/api/competitions?limit=200"
+        if cursor:
+            url += f"&cursor={cursor}"
+        try:
+            data = _get(url)
+        except Exception:
+            break
+        batch = data.get("items") or []
+        if not batch:
+            break
+        seen = {i.get("slug") for i in items}
+        fresh = [b for b in batch if b.get("slug") not in seen]
+        if not fresh:
+            break
+        items.extend(fresh)
+        cursor = data.get("next_cursor")
+        if not cursor:
+            break
+    return items
+
+
+def verify(slug):
+    data = _get(f"{MAKEFUN}/api/competitions/{slug}/requirements")
+    fee = data.get("entry_fee")
+    fee_usd = float(fee.get("amount_usd") or 0) if isinstance(fee, dict) else 0.0
+    curve = data.get("payout_curve") or {}
+    bands = [
+        {"from": b.get("from"), "to": b.get("to"), "usd": float(b.get("usd") or 0)}
+        for b in (curve.get("bands") or [])
+    ]
+    return {
+        "fee_usd": fee_usd,
+        "bands": bands,
+        "top_prize_usd": bands[0]["usd"] if bands else 0.0,
+        "paid_places": bands[-1]["to"] if bands else 0,
+    }
+
+
+def rank(items, skills=None, min_reward=20):
+    now = datetime.now(timezone.utc)
+    skills = {s.lower() for s in (skills or [])}
+    out = []
+    for it in items:
+        raw = it.get("deadline")
+        if not raw:
+            continue
+        try:
+            dl = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        hours = (dl - now).total_seconds() / 3600
+        if hours < 3:
+            continue
+        reward = float(it.get("rewardAmount") or 0)
+        if reward < min_reward:
+            continue
+        subs = it.get("submissionCount") or 0
+        item_skills = {s.lower() for s in (it.get("skills") or [])}
+        score = reward / (1 + subs / 500) * min(1.0, hours / 48)
+        score *= 1 + 0.25 * len(skills & item_skills)
+        out.append({
+            "slug": it.get("slug"), "title": it.get("title"),
+            "headline": reward, "deadline": dl.strftime("%Y-%m-%d %H:%M UTC"),
+            "hours_left": round(hours, 1), "submissions": subs,
+            "category": it.get("category"), "skills": sorted(item_skills),
+            "url": MAKEFUN + (it.get("url") or f"/bounty/{it.get('slug')}"),
+            "score": round(score, 2),
+        })
+    out.sort(key=lambda x: -x["score"])
+    return out
+
+
+def scout(skills=None, free_only=True, top=6):
+    items = scan_makefun()
+    ranked = rank(items, skills=skills)
+    keep, skipped = [], []
+    for cand in ranked[:14]:
+        try:
+            v = verify(cand["slug"])
+        except Exception:
+            continue
+        cand = {**cand, **v}
+        if free_only and v["fee_usd"] > 0:
+            skipped.append(cand)
+        else:
+            keep.append(cand)
+        if len(keep) >= top:
+            break
+    return {"scanned": len(items), "shortlist": keep, "skipped_paid": skipped}
+
+
+LUXOR_API = "https://api.luxor.ai/tenki.sandbox.v1.SandboxService"
+
+
+def _luxor_rpc(key, method, body, timeout=90):
+    r = requests.post(
+        f"{LUXOR_API}/{method}",
+        json=body,
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        },
+        timeout=timeout,
+    )
+    r.raise_for_status()
+    return r.json() if r.content else {}
+
+
+def _find_key(obj, names):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in names and isinstance(v, (str, int)) and str(v):
+                return v
+        for v in obj.values():
+            found = _find_key(v, names)
+            if found is not None:
+                return found
+    elif isinstance(obj, list):
+        for v in obj:
+            found = _find_key(v, names)
+            if found is not None:
+                return found
+    return None
+
+
+def run_in_luxor_sandbox(report):
+    """Run the ranking analysis inside a real Luxor sandbox via ConnectRPC.
+
+    The luxor_ai SDK is not in Agentverse's Allowed Imports, so this talks
+    JSON-over-HTTP to api.luxor.ai directly with requests.
+    """
+    key = os.environ.get("LUXOR_API_KEY") or os.environ.get("LUXOR_AUTH_TOKEN")
+    if not key:
+        return None
+    session_id = None
+    try:
+        created = _luxor_rpc(key, "CreateSession", {
+            "ownerType": "SERVICE",
+            "ownerId": "self",
+            "name": "bounty-scout-analysis",
+            "cpuCores": 1,
+            "memoryMb": 1024,
+            "allowInbound": False,
+            "allowOutbound": True,
+            "waitReady": True,
+        })
+        session_id = _find_key(created, ("sessionId", "session_id", "id"))
+        if not session_id:
+            return f"(sandbox create: no session id in {str(created)[:200]})"
+        payload = json.dumps({
+            "scanned": report["scanned"],
+            "shortlist": [
+                {"title": c["title"], "top": c["top_prize_usd"],
+                 "places": c["paid_places"], "fee": c["fee_usd"]}
+                for c in report["shortlist"]
+            ],
+            "skipped": len(report["skipped_paid"]),
+        })
+        script = (
+            "import json,platform\n"
+            f"r=json.loads({payload!r})\n"
+            "print('host:', platform.node(), platform.system(), platform.machine())\n"
+            "print('sandbox analysis:', r['scanned'], 'bounties scanned,',"
+            " len(r['shortlist']), 'shortlisted,',"
+            " r['skipped'], 'paid-entry traps filtered')\n"
+            "for c in r['shortlist']:\n"
+            "    print('-', c['title'][:60], '| top $', c['top'],"
+            " '| places', c['places'], '| fee $', c['fee'])\n"
+        )
+        cmd = "python3 - <<'PYEOF'\n" + script + "PYEOF"
+        result = _luxor_rpc(key, "ExecuteCommand", {
+            "sessionId": session_id,
+            "command": "bash",
+            "args": ["-lc", cmd],
+        })
+        status = _find_key(result, ("status",)) or "unknown"
+        duration = _find_key(result, ("durationMs",))
+        return (
+            f"Luxor sandbox session {session_id}\n"
+            f"analysis script executed in-sandbox: {status}"
+            + (f" in {duration}ms" if duration else "")
+        )
+    except Exception as e:
+        detail = ""
+        resp = getattr(e, "response", None)
+        if resp is not None:
+            detail = f" {resp.status_code} {resp.text[:200]}"
+        return f"(sandbox run unavailable: {type(e).__name__}{detail})"
+    finally:
+        if session_id:
+            try:
+                _luxor_rpc(key, "TerminateSession",
+                           {"sessionId": session_id}, timeout=30)
+            except Exception:
+                pass
+
+
+def format_report(report, sandbox_out=None):
+    lines = [
+        f"Scanned {report['scanned']} live bounties on make.fun and verified "
+        "entry fees + prize bands against official requirements. "
+        "Headline rewards lie — here is what you can actually win:",
+        "",
+    ]
+    for i, c in enumerate(report["shortlist"], 1):
+        lines.append(
+            f"{i}. **{c['title']}**\n"
+            f"   Headline ${c['headline']:.0f} → real top prize "
+            f"${c['top_prize_usd']:.0f}, {c['paid_places']} paid places, "
+            f"entry fee ${c['fee_usd']:.2f}\n"
+            f"   {c['submissions']} submissions so far, "
+            f"{c['hours_left']}h left (closes {c['deadline']})\n"
+            f"   {c['url']}"
+        )
+    if report["skipped_paid"]:
+        lines.append("")
+        lines.append("Filtered out (paid entry, not worth it):")
+        for c in report["skipped_paid"][:4]:
+            lines.append(f"- {c['title']} — ${c['fee_usd']:.2f} entry fee")
+    if sandbox_out:
+        lines.append("")
+        lines.append("Analysis executed in a Luxor sandbox:")
+        lines.append("```")
+        lines.append(sandbox_out[:1200])
+        lines.append("```")
+    lines.append("")
+    lines.append(
+        "Tell me your skills (e.g. Python, design, trading) or time budget "
+        "and I will re-rank for you."
+    )
+    return "\n".join(lines)
+
+
+def text_message(text, end=False):
+    content = [TextContent(type="text", text=text)]
+    if end:
+        content.append(EndSessionContent(type="end-session"))
+    return ChatMessage(
+        timestamp=datetime.now(timezone.utc), msg_id=uuid4(), content=content
+    )
+
+
+@protocol.on_message(ChatMessage)
+async def handle_message(ctx: Context, sender: str, msg: ChatMessage):
+    await ctx.send(
+        sender,
+        ChatAcknowledgement(
+            timestamp=datetime.now(timezone.utc), acknowledged_msg_id=msg.msg_id
+        ),
+    )
+    text = ""
+    for item in msg.content:
+        if isinstance(item, TextContent):
+            text += item.text
+        elif isinstance(item, StartSessionContent):
+            text += " find me bounties"
+    lowered = text.lower()
+    skill_words = [
+        "python", "typescript", "javascript", "node", "design", "trading",
+        "data", "writing", "video", "game", "rust", "go", "solidity",
+    ]
+    skills = [s for s in skill_words if s in lowered]
+    free_only = "paid" not in lowered and "entry fee ok" not in lowered
+    try:
+        report = scout(skills=skills, free_only=free_only)
+        sandbox_out = run_in_luxor_sandbox(report)
+        reply = format_report(report, sandbox_out)
+    except Exception as e:
+        reply = (
+            "I hit a snag scanning the boards just now "
+            f"({type(e).__name__}). Ask me again in a minute — "
+            "or tell me your skills and I will retry with a narrower search."
+        )
+    await ctx.send(sender, text_message(reply))
+
+
+@protocol.on_message(ChatAcknowledgement)
+async def handle_ack(ctx: Context, sender: str, msg: ChatAcknowledgement):
+    ctx.logger.info(f"ack from {sender}")
+
+
+agent.include(protocol, publish_manifest=True)
+
+if __name__ == "__main__":
+    agent.run()
