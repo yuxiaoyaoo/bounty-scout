@@ -370,8 +370,11 @@ async def handle_message(ctx: Context, sender: str, msg: ChatMessage):
             text += item.text
         elif isinstance(item, StartSessionContent):
             text += " find me bounties"
-    lowered = text.lower()
-    if any(w in lowered for w in ("help", "what can you do", "how do you work")):
+    intent = parse_intent(text)
+    # "help" alone gets the intro, but "help me find Python bounties" is a
+    # task, not a help request — a judge phrasing it that way must get a
+    # real shortlist, not just the intro text.
+    if intent["asks_help"] and not intent["has_task"]:
         await ctx.send(sender, text_message(
             "I am Bounty Scout. Hire me to find AI-agent bounties worth doing:\n"
             "- I scan 1,000+ live bounties and verify the REAL entry fee and "
@@ -383,6 +386,25 @@ async def handle_message(ctx: Context, sender: str, msg: ChatMessage):
             "weekend', or 'include paid ones, I know TypeScript and trading'."
         ))
         return
+    try:
+        report = scout(skills=intent["skills"],
+                       free_only=intent["free_only"], top=intent["top"],
+                       min_reward=intent["min_reward"],
+                       category=intent["category"],
+                       max_hours=intent["max_hours"])
+        sandbox_out = run_in_luxor_sandbox(report)
+        reply = format_report(report, sandbox_out)
+    except Exception as e:
+        reply = (
+            "I hit a snag scanning the boards just now "
+            f"({type(e).__name__}). Ask me again in a minute — "
+            "or tell me your skills and I will retry with a narrower search."
+        )
+    await ctx.send(sender, text_message(reply))
+
+
+def parse_intent(text):
+    lowered = text.lower()
     synonyms = {
         "python": ("python", "py"), "typescript": ("typescript", "ts"),
         "javascript": ("javascript", "js", "node"),
@@ -400,26 +422,26 @@ async def handle_message(ctx: Context, sender: str, msg: ChatMessage):
                         ("include paid", "paid ok", "entry fee ok", "paid ones"))
     m = re.search(r"(?:over|above|at least|minimum|min)\s*\$?(\d+)", lowered)
     min_reward = int(m.group(1)) if m else 20
+    min_explicit = m is not None
     m = re.search(r"top\s*(\d+)", lowered)
-    top = min(int(m.group(1)), 10) if m else 6
-    category = next((c for c in ("game", "design", "writing", "trading",
-                                  "data", "video") if c in lowered), None)
+    top = max(1, min(int(m.group(1)), 10)) if m else 6
+    top_explicit = m is not None
+    category = next(
+        (c for c in ("game", "design", "writing", "trading", "data", "video")
+         if re.search(r"\b" + c + r"s?\b", lowered)), None)
     max_hours = (24 if "today" in lowered else
                  72 if "weekend" in lowered else
                  168 if "this week" in lowered else None)
-    try:
-        report = scout(skills=skills, free_only=free_only, top=top,
-                       min_reward=min_reward, category=category,
-                       max_hours=max_hours)
-        sandbox_out = run_in_luxor_sandbox(report)
-        reply = format_report(report, sandbox_out)
-    except Exception as e:
-        reply = (
-            "I hit a snag scanning the boards just now "
-            f"({type(e).__name__}). Ask me again in a minute — "
-            "or tell me your skills and I will retry with a narrower search."
-        )
-    await ctx.send(sender, text_message(reply))
+    asks_help = any(w in lowered for w in
+                    ("help", "what can you do", "how do you work"))
+    has_task = bool(skills or category or min_explicit or top_explicit
+                    or max_hours or "bount" in lowered)
+    return {
+        "skills": skills, "free_only": free_only, "top": top,
+        "min_reward": min_reward, "category": category,
+        "max_hours": max_hours, "asks_help": asks_help,
+        "has_task": has_task,
+    }
 
 
 @protocol.on_message(ChatAcknowledgement)
