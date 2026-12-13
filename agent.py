@@ -124,22 +124,41 @@ def rank(items, skills=None, min_reward=20, category=None, max_hours=None):
 def scout(skills=None, free_only=True, top=6, min_reward=20,
           category=None, max_hours=None):
     items = scan_makefun()
-    ranked = rank(items, skills=skills, min_reward=min_reward,
-                  category=category, max_hours=max_hours)
-    keep, skipped = [], []
-    for cand in ranked[:14]:
-        try:
-            v = verify(cand["slug"])
-        except Exception:
+    # Relaxation ladder: exact filters first, then drop time window, then
+    # category, then lower the prize floor — never return an empty list
+    # just because the ask was narrow.
+    attempts = [
+        (min_reward, category, max_hours, None),
+        (min_reward, category, None, "time window"),
+        (min_reward, None, None, "category"),
+        (20, None, None, "prize floor"),
+    ]
+    seen_attempts = set()
+    for mr, cat, mh, relaxed in attempts:
+        if (mr, cat, mh) in seen_attempts:
             continue
-        cand = {**cand, **v}
-        if free_only and v["fee_usd"] > 0:
-            skipped.append(cand)
-        else:
-            keep.append(cand)
-        if len(keep) >= top:
-            break
-    return {"scanned": len(items), "shortlist": keep, "skipped_paid": skipped}
+        seen_attempts.add((mr, cat, mh))
+        ranked = rank(items, skills=skills, min_reward=mr,
+                      category=cat, max_hours=mh)
+        keep, skipped, checked = [], [], 0
+        for cand in ranked:
+            if checked >= 40 or len(keep) >= top:
+                break
+            checked += 1
+            try:
+                v = verify(cand["slug"])
+            except Exception:
+                continue
+            cand = {**cand, **v}
+            if free_only and v["fee_usd"] > 0:
+                skipped.append(cand)
+            else:
+                keep.append(cand)
+        if keep:
+            return {"scanned": len(items), "shortlist": keep,
+                    "skipped_paid": skipped, "relaxed": relaxed}
+    return {"scanned": len(items), "shortlist": [],
+            "skipped_paid": skipped, "relaxed": "all"}
 
 
 LUXOR_API = "https://api.luxor.ai/tenki.sandbox.v1.SandboxService"
@@ -267,6 +286,17 @@ def format_report(report, sandbox_out=None):
         "Headline rewards lie — here is what you can actually win:",
         "",
     ]
+    if report.get("relaxed") and report["shortlist"]:
+        lines.append(
+            f"No exact match with your {report['relaxed']} constraint, "
+            "so here are the closest verified options:")
+        lines.append("")
+    if not report["shortlist"]:
+        lines.append(
+            "Nothing verified as free and open right now — the boards "
+            "churn fast. Try again in an hour, or ask me to include "
+            "paid-entry bounties.")
+        lines.append("")
     for i, c in enumerate(report["shortlist"], 1):
         lines.append(
             f"{i}. **{c['title']}**\n"
