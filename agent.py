@@ -170,6 +170,11 @@ def scout(skills=None, free_only=True, top=6, min_reward=20,
         (min_reward, None, None, "category"),
         (20, None, None, "prize floor"),
     ]
+    if skills:
+        # Skill bounties often headline under $20 (2026-12-14: all 36
+        # Python matches were <= $13) — a skill ask must still surface
+        # real matches instead of generic high-headline filler.
+        attempts.append((5, None, None, "prize floor"))
     seen_attempts = set()
     for mr, cat, mh, relaxed in attempts:
         if (mr, cat, mh) in seen_attempts:
@@ -218,7 +223,9 @@ def scout(skills=None, free_only=True, top=6, min_reward=20,
             eligible.sort(key=lambda c: (not c["skill_match"], -c["score"]))
         keep = eligible[:top]
         skipped = [c for c in checked if free_only and c["fee_usd"] > 0]
-        if keep:
+        if keep and not (skills and not any(
+                c["skill_match"] for c in keep)
+                and mr > 5):
             return {"scanned": len(items), "shortlist": keep,
                     "skipped_paid": skipped, "relaxed": relaxed,
                     "skills": sorted(skills or []),
