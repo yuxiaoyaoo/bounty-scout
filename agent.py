@@ -401,6 +401,22 @@ def format_report(report, sandbox_out=None):
             f"{c['hours_left']}h left (closes {c['deadline']})\n"
             f"   {c['url']}"
         )
+    if report.get("skills") and report["shortlist"] and not any(
+            c.get("skill_match") for c in report["shortlist"]):
+        paid_matches = [c for c in report["skipped_paid"]
+                        if c.get("skill_match")]
+        lines.append("")
+        lines.append(
+            f"Straight answer: there are no free "
+            f"{', '.join(report['skills'])} bounties open right now — "
+            "every direct match charges an entry fee. Closest matches:")
+        for c in paid_matches[:4]:
+            lines.append(
+                f"- {c['title']} — headline ${c['headline']:.0f}, "
+                f"real top prize ${c['top_prize_usd']:.0f}, "
+                f"but ${c['fee_usd']:.2f} entry fee")
+        if not paid_matches:
+            lines.append("- (none even paid at this prize level)")
     if report["skipped_paid"]:
         lines.append("")
         lines.append("Filtered out (paid entry, not worth it):")
