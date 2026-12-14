@@ -118,14 +118,33 @@ def rank(items, skills=None, min_reward=20, category=None, max_hours=None):
         item_skills = {s.lower() for s in (it.get("skills") or [])}
         score = reward / (1 + subs / 500) * min(1.0, hours / 48)
         if skills:
-            # Tester feedback: skill asks must visibly change the ranking.
+            # Tester feedback: skill asks must visibly change the ranking,
+            # and a Python ask must not come back with zero Python items
+            # buried under generic high-headline ones. Match on aliases
+            # too (a "Node.js" bounty is a JavaScript bounty).
+            aliases = {
+                "python": ("python",), "typescript": ("typescript", "ts"),
+                "javascript": ("javascript", "js", "node", "node.js"),
+                "design": ("design", "ui", "ux", "figma"),
+                "trading": ("trading", "quant"),
+                "data": ("data", "ml", "analytics"),
+                "writing": ("writing", "content"),
+                "video": ("video", "animation"), "game": ("game",),
+                "rust": ("rust",), "go": ("golang",),
+                "solidity": ("solidity", "web3"),
+            }
             haystack = ((it.get('title') or '') + ' '
-                        + (it.get('description') or '')).lower()
-            matched = bool(skills & item_skills) or any(
-                re.search(r"\b" + s + r"\b", haystack) for s in skills)
+                        + (it.get('description') or '') + ' '
+                        + ' '.join(item_skills)).lower()
+            matched_skills = sorted(
+                s for s in skills
+                if s in item_skills or any(
+                    re.search(r"\b" + re.escape(w) + r"\b", haystack)
+                    for w in aliases.get(s, (s,))))
+            matched = bool(matched_skills)
             score *= 3.0 if matched else 0.25
         else:
-            matched = False
+            matched, matched_skills = False, []
         out.append({
             "slug": it.get("slug"), "title": it.get("title"),
             "headline": reward, "deadline": dl.strftime("%Y-%m-%d %H:%M UTC"),
@@ -133,6 +152,7 @@ def rank(items, skills=None, min_reward=20, category=None, max_hours=None):
             "category": it.get("category"), "skills": sorted(item_skills),
             "url": MAKEFUN + (it.get("url") or f"/bounty/{it.get('slug')}"),
             "score": round(score, 2), "skill_match": matched,
+            "matched_skills": matched_skills,
         })
     out.sort(key=lambda x: -x["score"])
     return out
@@ -168,6 +188,21 @@ def scout(skills=None, free_only=True, top=6, min_reward=20,
             pool.append(cand)
             if len(pool) >= 40:
                 break
+        if skills:
+            # A skill ask must verify some actual skill matches even when
+            # generic high-headline items crowd the top 40 — otherwise a
+            # Python ask can verify zero Python bounties (seen 2026-12-14:
+            # 0/6 direct matches). Add the best matches to the pool.
+            extra = 0
+            for cand in ranked:
+                if extra >= 20:
+                    break
+                key = (cand["title"] or "").strip().lower()
+                if not cand["skill_match"] or key in seen_titles:
+                    continue
+                seen_titles.add(key)
+                pool.append(cand)
+                extra += 1
         def _check(cand):
             try:
                 return {**cand, **verify(cand["slug"])}
@@ -175,15 +210,22 @@ def scout(skills=None, free_only=True, top=6, min_reward=20,
                 return None
         with ThreadPoolExecutor(max_workers=8) as ex:
             checked = [c for c in ex.map(_check, pool) if c]
-        keep = [c for c in checked
-                if not (free_only and c["fee_usd"] > 0)][:top]
+        eligible = [c for c in checked
+                    if not (free_only and c["fee_usd"] > 0)]
+        if skills:
+            # Direct skill matches first (best value first within each
+            # group); non-matches only fill remaining slots, labelled.
+            eligible.sort(key=lambda c: (not c["skill_match"], -c["score"]))
+        keep = eligible[:top]
         skipped = [c for c in checked if free_only and c["fee_usd"] > 0]
         if keep:
             return {"scanned": len(items), "shortlist": keep,
                     "skipped_paid": skipped, "relaxed": relaxed,
-                    "skills": sorted(skills or [])}
+                    "skills": sorted(skills or []),
+                    "scanned_at": _scan_cache["at"]}
     return {"scanned": len(items), "shortlist": [],
-            "skipped_paid": skipped, "relaxed": "all"}
+            "skipped_paid": skipped, "relaxed": "all",
+            "scanned_at": _scan_cache["at"]}
 
 
 LUXOR_API = "https://api.luxor.ai/tenki.sandbox.v1.SandboxService"
@@ -305,9 +347,16 @@ def run_in_luxor_sandbox(report):
 
 
 def format_report(report, sandbox_out=None):
+    # Tester feedback (@duc-42): say when the scan happened and where the
+    # data came from, so live vs cached is never a guess. The scan cache
+    # holds up to 5 minutes; scanned_at is when the data was fetched.
+    scanned_at = report.get("scanned_at") or time.time()
+    when = datetime.fromtimestamp(
+        scanned_at, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [
-        f"Scanned {report['scanned']} live bounties on make.fun and verified "
-        "entry fees + prize bands against official requirements. "
+        f"Scanned {report['scanned']} live bounties on make.fun at {when} "
+        "(source: make.fun public API; scan cached up to 5 min) and "
+        "verified entry fees + prize bands against official requirements. "
         "Headline rewards lie — here is what you can actually win:",
         "",
     ]
@@ -330,8 +379,13 @@ def format_report(report, sandbox_out=None):
             "paid-entry bounties.")
         lines.append("")
     for i, c in enumerate(report["shortlist"], 1):
+        label = ""
+        if report.get("skills"):
+            label = ("  ✓ matches " + ", ".join(c.get("matched_skills") or [])
+                     if c.get("skill_match")
+                     else "  (no direct skill match — best verified value)")
         lines.append(
-            f"{i}. **{c['title']}**\n"
+            f"{i}. **{c['title']}**{label}\n"
             f"   Headline ${c['headline']:.0f} → real top prize "
             f"${c['top_prize_usd']:.0f}, {c['paid_places']} paid places "
             f"(pool ${c.get('prize_pool_usd', 0):.0f}), "
