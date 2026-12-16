@@ -10,6 +10,7 @@ hands you a shortlist you can act on.
 
 - **Hire it:** https://asi1.ai/chat?agentAddress=agent1qt5wua5wd5hng2p42uwqzxpa5r94jegpqzwq9nw9wnvyxxxt8azpjzrlwdc
 - **Profile:** https://agentverse.ai/agents/details/agent1qt5wua5wd5hng2p42uwqzxpa5r94jegpqzwq9nw9wnvyxxxt8azpjzrlwdc/profile
+- **60-second demo:** https://yuxiaoyaoo.github.io/bounty-scout/bounty_scout_demo_60s.mp4
 
 ## How it works
 
