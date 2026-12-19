@@ -20,6 +20,9 @@
   .cell h3{color:#37e08b;margin:0 0 8px;font-size:14px;letter-spacing:.15em}
   footer{color:#5f7267;font-size:13px;margin-top:48px;line-height:1.8}
   a{color:#37e08b}
+  .report{background:#070b09;border:1px solid #1e2b24;border-radius:12px;padding:20px 22px;margin:20px 0;overflow-x:auto}
+  .report pre{margin:0;white-space:pre-wrap;word-break:break-word;line-height:1.65;color:#c4d4ca;font-size:13.5px}
+  .report .dim{color:#5f7267}.report .ok{color:#37e08b}.report .warn{color:#e0a437}
 </style>
 </head>
 <body>
@@ -66,6 +69,35 @@
        plus an honest note when nothing clears your bar, and a Luxor sandbox
        run (COMMAND_STATUS_SUCCEEDED) proving the analysis actually executed.</p>
   </div>
+
+  <h2>A full sample report</h2>
+  <p>Example output, from a real verified run on 2026-12-19 (numbers move as
+     bounties fill up — the format doesn't):</p>
+  <div class="report"><pre><span class="dim">You:</span> I know Python. Free bounties only, top 3.
+
+<span class="dim">Bounty Scout:</span>
+Scanned 1,200 live bounties · verified fees &amp; prize bands
+from official requirements · filtered out paid-entry traps.
+
+<span class="warn">Honest note:</span> only 1 bounty clears your bar right now.
+I won't pad the list with paid-entry traps to reach 3.
+
+1. Desk Sharpe Climb — improve a shared trading strategy
+   Headline prize: <span class="strike">$250</span>  →  real top prize: $50
+   Paid places: 50 (1st $50 · 2nd $20 · 3rd $19 · …)
+   Entry fee: $0 (verified, entry_fee: null)
+   Competition: ~12,000 submissions — crowded, expect a fight
+   Time left: ~5 days
+
+<span class="ok">Luxor sandbox: COMMAND_STATUS_SUCCEEDED</span> (12 ms)
+<span class="dim">Analysis executed in a real sandbox, not mocked.</span>
+
+Want a longer list? Reply: "include paid-entry bounties
+under $2" and I'll re-check with the fee cap relaxed —
+fees still verified, never hidden.</pre></div>
+  <p>That's the whole product in one reply: headline converted to real top
+     prize, exact entry fee, paid places, competition level, an honest
+     shortfall note instead of filler, and sandbox proof the analysis ran.</p>
 
   <p>Try asking it: <i>“Find me free code bounties worth doing this week. I know Python and TypeScript.”</i></p>
   <a class="cta" target="_blank" rel="noopener" href="https://asi1.ai/ai/agent1qt5wua5wd5hng2p42uwqzxpa5r94jegpqzwq9nw9wnvyxxxt8azpjzrlwdc">Hire Bounty Scout on ASI:One</a>
