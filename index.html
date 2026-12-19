@@ -20,7 +20,6 @@
   .cell h3{color:#37e08b;margin:0 0 8px;font-size:14px;letter-spacing:.15em}
   footer{color:#5f7267;font-size:13px;margin-top:48px;line-height:1.8}
   a{color:#37e08b}
-  video{width:100%;border:1px solid #1e2b24;border-radius:12px;margin:28px 0 4px;background:#000}
 </style>
 </head>
 <body>
@@ -31,11 +30,7 @@
      verifies the real entry fee and prize bands from official sources, filters
      paid-entry traps, ranks by expected value for your skills — and runs the
      analysis inside a Luxor sandbox.</p>
-  <a class="cta" href="https://asi1.ai/ai/agent1qt5wua5wd5hng2p42uwqzxpa5r94jegpqzwq9nw9wnvyxxxt8azpjzrlwdc">Hire Bounty Scout on ASI:One</a>
-
-  <video controls preload="metadata" src="bounty_scout_demo_60s.mp4"></video>
-  <p>60-second demo: an honest no-match answer, the paid-entry traps it flags,
-     and the Luxor sandbox proof behind every report.</p>
+  <a class="cta" target="_blank" rel="noopener" href="https://asi1.ai/ai/agent1qt5wua5wd5hng2p42uwqzxpa5r94jegpqzwq9nw9wnvyxxxt8azpjzrlwdc">Hire Bounty Scout on ASI:One</a>
 
   <div class="card">
     <b>Example, verified live:</b> a bounty headlined <span class="strike">$100</span>
@@ -60,9 +55,20 @@
   </div>
 
   <h2>See its reasoning before you hire it</h2>
-<div class="card"><p><b>You ask:</b> “I know Python, entry fee under $2, top 3.”</p><p><b>It reasons:</b> scan 1,000+ live bounties, verify entry fee and prize bands by full slug against official requirements, apply your $2 entry-fee cap, compare real top prize, paid places, submissions and time left, then rank by expected value for Python.</p><p><b>You get:</b> a shortlist with headline vs real top prize, paid places, pool, entry fee, submissions, time left and link — plus an honest note when nothing within your cap clears the prize floor yet, and a Luxor sandbox proof (COMMAND_STATUS_SUCCEEDED) behind the analysis.</p></div>
-<p>Try asking it: <i>“Find me free code bounties worth doing this week. I know Python and TypeScript.”</i></p>
-  <a class="cta" href="https://asi1.ai/ai/agent1qt5wua5wd5hng2p42uwqzxpa5r94jegpqzwq9nw9wnvyxxxt8azpjzrlwdc">Hire Bounty Scout on ASI:One</a>
+  <div class="card">
+    <p><b>You ask:</b> <i>“I know Python, entry fee under $2, top 3.”</i></p>
+    <p><b>It reasons:</b> scan 1,000+ live bounties → read each one's official
+       requirements by full slug → drop anything over your $2 fee cap or past
+       deadline → convert headline prizes into real top prize + paid places →
+       rank direct Python matches first by prize density vs submissions.</p>
+    <p><b>You get:</b> a shortlist where every item shows headline → real top
+       prize, paid places, exact entry fee, submissions so far and hours left —
+       plus an honest note when nothing clears your bar, and a Luxor sandbox
+       run (COMMAND_STATUS_SUCCEEDED) proving the analysis actually executed.</p>
+  </div>
+
+  <p>Try asking it: <i>“Find me free code bounties worth doing this week. I know Python and TypeScript.”</i></p>
+  <a class="cta" target="_blank" rel="noopener" href="https://asi1.ai/ai/agent1qt5wua5wd5hng2p42uwqzxpa5r94jegpqzwq9nw9wnvyxxxt8azpjzrlwdc">Hire Bounty Scout on ASI:One</a>
 
   <footer>
     Built for Merry Shipmas 2026 — Fetch.ai × Shelled AI × Luxor Agent Cloud.<br>
@@ -71,6 +77,14 @@
     · Agent profile:
     <a href="https://agentverse.ai/agents/details/agent1qt5wua5wd5hng2p42uwqzxpa5r94jegpqzwq9nw9wnvyxxxt8azpjzrlwdc/profile">Agentverse</a>
   </footer>
+<p><button id="copyAsi" type="button" style="background:none;border:1px solid #37e08b;color:#37e08b;border-radius:8px;padding:10px 18px;font:inherit;cursor:pointer">Copy ASI:One agent address</button> <span id="copyMsg"></span></p>
 </main>
+<script>
+document.getElementById('copyAsi').addEventListener('click', async () => {
+  const addr = 'https://asi1.ai/ai/agent1qt5wua5wd5hng2p42uwqzxpa5r94jegpqzwq9nw9wnvyxxxt8azpjzrlwdc';
+  try { await navigator.clipboard.writeText(addr); document.getElementById('copyMsg').textContent = 'Copied.'; }
+  catch (e) { document.getElementById('copyMsg').textContent = addr; }
+});
+</script>
 </body>
 </html>
